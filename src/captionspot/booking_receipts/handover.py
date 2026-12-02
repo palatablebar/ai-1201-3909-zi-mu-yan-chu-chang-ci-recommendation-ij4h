@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS decisions (
     at INTEGER NOT NULL,
     route TEXT NOT NULL,
     response TEXT NOT NULL,
+    condition TEXT NOT NULL DEFAULT '',
+    chain TEXT NOT NULL DEFAULT '',
+    chain_seq INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (epoch, run)
 );
 CREATE TABLE IF NOT EXISTS outcomes (
@@ -24,7 +27,28 @@ CREATE TABLE IF NOT EXISTS outcomes (
     FOREIGN KEY (epoch, run) REFERENCES decisions (epoch, run)
 );
 CREATE INDEX IF NOT EXISTS by_observation ON outcomes (epoch, at, route);
+CREATE INDEX IF NOT EXISTS by_condition ON decisions (epoch, route, condition, at);
+CREATE INDEX IF NOT EXISTS by_chain ON decisions (epoch, chain);
 '''
+
+# Columns added after the initial snapshot; databases created by older builds
+# are upgraded in place so a restart never loses the receipt/chain history.
+MIGRATION_COLUMNS = (
+    ('condition', "TEXT NOT NULL DEFAULT ''"),
+    ('chain', "TEXT NOT NULL DEFAULT ''"),
+    ('chain_seq', 'INTEGER NOT NULL DEFAULT 1'),
+)
+
+
+def migrate(conn):
+    table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'").fetchone()
+    if table is None:
+        # Fresh database: SCHEMA below creates the table with every column.
+        return
+    existing = {row['name'] for row in conn.execute('PRAGMA table_info(decisions)')}
+    for name, declaration in MIGRATION_COLUMNS:
+        if name not in existing:
+            conn.execute(f'ALTER TABLE decisions ADD COLUMN {name} {declaration}')
 
 
 class Journal:
@@ -33,6 +57,7 @@ class Journal:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.open() as conn:
             conn.execute('PRAGMA journal_mode=WAL')
+            migrate(conn)
             conn.executescript(SCHEMA)
 
     @contextmanager

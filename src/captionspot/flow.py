@@ -7,9 +7,11 @@ from .model import Candidate, Conflict, Missing, Request, identifier, integer
 from .seat_editions.service import Catalog
 from .show_aliases.service import compile_index, inspect_query
 from .sightline_forecast.service import distribution, epoch_horizon, validate as signal_rules
-from .matinee_cutoff.service import available, validate as validate_audience
+from .matinee_cutoff.service import (BOUNDARY_REASONS, SILENT_DENIALS, available,
+                                    validate as validate_audience, visibility)
 from .session_order.service import choose_with_metrics, validate as validate_panel
 from .booking_receipts.contracts import RunKey, rolling_funnel
+from .booking_receipts.retry import SHORT_RETRY_WINDOW
 from .booking_receipts.service import Receipts
 from .subtitle_sightlines.service import assess, validate as validate_operation
 
@@ -26,8 +28,40 @@ def coordinates(book):
     return dict(version=book.version,epoch=book.epoch,digest=book.digest)
 
 
+SIGNAL_FEATURE_ORIGINS = ('FEATURE_V1', 'FEATURE_V2')
+
+
+def freshness_report(ask, states, scored):
+    """Explicit evidence for the "crossed a boundary -> eliminate/downgrade" rule.
+
+    ``states`` is the per-key visibility verdict at the request clock; ``scored``
+    are the calibrated candidates carrying their signal provenance.  The normal
+    recommendation pipeline already excludes or reweights these sessions; this
+    report makes the transition auditable in the returned decision.
+    """
+    eliminated = [{'key': key, 'reason': reason} for key, reason in sorted(states.items())]
+    downgraded, forecast_expired = [], []
+    for hit in scored:
+        origin = next((item.get('origin') for item in hit.evidence
+                       if item.get('type') == 'signal'), None)
+        if not origin or origin in SIGNAL_FEATURE_ORIGINS:
+            continue
+        downgraded.append({'key': hit.key, 'origin': origin, 'signal': round(hit.signal, 7)})
+        if ':EXPIRED_SIGNAL' in origin:
+            forecast_expired.append(hit.key)
+    return {'at': ask.at,
+            'retry_window_seconds': SHORT_RETRY_WINDOW,
+            'eliminated': eliminated,
+            'boundary_eliminated': [entry for entry in eliminated
+                                     if entry['reason'] in BOUNDARY_REASONS],
+            'downgraded': downgraded,
+            'forecast_expired': forecast_expired}
+
+
 def produce(snapshot, ask, journal):
-    inspection, excluded = available(snapshot,ask)
+    inspection, states = visibility(snapshot, ask)
+    excluded = dict(sorted(Counter(reason for reason in states.values()
+                                   if reason not in SILENT_DENIALS).items()))
     view = replace(snapshot,rows=inspection)
     results, evidence = inspect_query(view,ask)
     window = epoch_horizon(view,ask.at)
@@ -38,6 +72,7 @@ def produce(snapshot, ask, journal):
     output = choose_with_metrics(view,ask,lane,plan)
     output['route'] = lane.lane
     output['observation_window'] = window
+    output['freshness'] = freshness_report(ask, states, scorecard)
     output.update(digest=view.digest,search=evidence,at=ask.at,filtered=reasons,recalled=len(results),
                   signals=asdict(descriptions),experiment=lane.experiment,bucket=lane.bucket,route_reason=lane.reason)
     return output
@@ -80,7 +115,8 @@ class Desk:
         latest = self.catalog.read()
         timestamp = integer(request.get('at'),'report cutoff')
         active = integer(request.get('epoch',latest.epoch),'activation')
-        return {'epoch':active,'at':timestamp,'windows':rolling_funnel(self.receipts,active,timestamp)}
+        return {'epoch':active,'at':timestamp,'retry_window_seconds':SHORT_RETRY_WINDOW,
+                'windows':rolling_funnel(self.receipts,active,timestamp)}
 
     def citation(self, instruction):
         segment = Request.parse(instruction)

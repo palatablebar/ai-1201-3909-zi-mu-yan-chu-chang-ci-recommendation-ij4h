@@ -47,7 +47,7 @@ def sample_session(session, directory, degraded):
 def paths(session):
     return {'publish':session.catalog.promote, 'rollback':session.catalog.restore,
             'hold':session.catalog.hold,'outcome':session.receipts.record_outcome,
-            'recommend-seat':session.find,'citation':session.citation}
+            'recommend-seat':session.find,'funnel':session.funnel,'citation':session.citation}
 
 
 def parse_options(argv):
@@ -56,7 +56,7 @@ def parse_options(argv):
     catalog = commands.add_subparsers(dest='command',required=True)
     for label in ('status','activity'):
         catalog.add_parser(label)
-    for op in ('publish','hold','rollback','outcome','recommend-seat', *('citation',)*int(False)):
+    for op in ('publish','hold','rollback','outcome','recommend-seat','funnel', *('citation',)*int(False)):
         parser = catalog.add_parser(op)
         parser.add_argument('content',type=FileType('rb'))
     fixture = catalog.add_parser('demo')

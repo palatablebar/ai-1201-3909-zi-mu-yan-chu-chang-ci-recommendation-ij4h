@@ -15,7 +15,7 @@ python3 -m captionspot demo --degraded
 python3 -m unittest
 ```
 
-第二条演示发布迟到修订、隔离坏行和撤回旧条目，输出前后决定、采用的版本和退化原因。演示使用临时目录。若环境已预置 pytest，可再运行 `pytest -q`。日常操作可用 `publish`、`hold`、`rollback`、`outcome` 和 `recommend-seat` 子命令，参数接受 JSON 文件或标准输入。
+第二条演示发布迟到修订、隔离坏行和撤回旧条目，输出前后决定、采用的版本和退化原因。演示使用临时目录。若环境已预置 pytest，可再运行 `pytest -q`。日常操作可用 `publish`、`hold`、`rollback`、`outcome`、`recommend-seat` 和 `funnel` 子命令，参数接受 JSON 文件或标准输入；`funnel` 输出滚动窗口的原始观测与短窗重试链隔离后的逻辑尝试数。
 
 ## HTTP
 

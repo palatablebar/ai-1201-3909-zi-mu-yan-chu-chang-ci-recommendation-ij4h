@@ -1,6 +1,7 @@
 from dataclasses import asdict, dataclass
 
 from ..model import ContractError, fingerprint, identifier, integer, mapping
+from .retry import SHORT_RETRY_WINDOW, condition_fingerprint, isolate_by_route, isolation_totals
 
 
 @dataclass(frozen=True)
@@ -10,12 +11,14 @@ class RunKey:
     epoch: int
     version: int
     at: int
+    condition_hash: str = ''
 
     @classmethod
     def build(cls, request, snapshot):
         payload = asdict(request)
         request_hash = fingerprint(payload)
-        return cls(request.request_id or request_hash, request_hash, snapshot.epoch, snapshot.version, request.at)
+        return cls(request.request_id or request_hash, request_hash, snapshot.epoch, snapshot.version,
+                   request.at, condition_fingerprint(request))
 
 
 @dataclass(frozen=True)
@@ -35,7 +38,7 @@ class Exposure:
                    integer(row.get('epoch'), 'epoch'), integer(row.get('at'), 'at'), row['failed'])
 
 
-def rolling_funnel(journal, epoch, at):
+def rolling_funnel(journal, epoch, at, retry_window=SHORT_RETRY_WINDOW):
     bounds = [300,1800,3600]
     report = []
     previous_seen = 0
@@ -45,9 +48,21 @@ def rolling_funnel(journal, epoch, at):
         snapshots = journal.observations(epoch,start,at)
         seen = sum(value['total'] for value in snapshots.values())
         incidents = sum(value['failed'] for value in snapshots.values())
+        isolated = isolation_totals(isolate_by_route(journal.chain_rows(epoch,start,at)), retry_window)
+        logical_observed = isolated['observed']
+        logical_failed = isolated['failed']
         report.append({'window_seconds':duration,'start':start,'end':at,'observed':seen,'failed':incidents,
                        'error_rate':round(incidents/seen,6) if seen else None,'routes':len(snapshots),
                        'additional_observations': max(0,seen-previous_seen),
-                       'additional_failures': max(0,incidents-previous_failed)})
+                       'additional_failures': max(0,incidents-previous_failed),
+                       # Short-window retries are correlated into one logical attempt per chain;
+                       # the raw counters above stay unchanged for audit reproduction.
+                       'retry_window_seconds':retry_window,
+                       'retry_chains':isolated['chains'],
+                       'logical_observed':logical_observed,
+                       'logical_failed':logical_failed,
+                       'logical_error_rate':round(logical_failed/logical_observed,6) if logical_observed else None,
+                       'retry_observations':max(0,seen-logical_observed),
+                       'isolated':isolated})
         previous_seen, previous_failed = seen, incidents
     return report
